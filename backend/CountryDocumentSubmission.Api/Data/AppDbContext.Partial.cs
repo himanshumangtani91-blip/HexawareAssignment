@@ -5,7 +5,7 @@ namespace CountryDocumentSubmission.Api.Data.Scaffolded;
 
 /// <summary>
 /// Hand-written partial extension to the Database-First scaffolded <see cref="AppDbContext"/>.
-/// Preserved across re-scaffolding runs via <c>database/scaffold-ef.ps1</c>.
+/// Preserved across EF Core re-scaffolding runs.
 /// </summary>
 public partial class AppDbContext
 {

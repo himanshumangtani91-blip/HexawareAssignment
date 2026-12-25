@@ -20,7 +20,6 @@
   <ItemGroup>
     <Content Include="..\..\database\schema.sql" Link="database\schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\database\seed.sql" Link="database\seed.sql" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\database\scaffold-ef.ps1" Link="database\scaffold-ef.ps1" />
   </ItemGroup>
 
 </Project>
