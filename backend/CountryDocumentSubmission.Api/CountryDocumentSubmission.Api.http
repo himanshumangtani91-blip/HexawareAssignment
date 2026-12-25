@@ -1,0 +1,121 @@
+@baseUrl = https://localhost:7215
+@editor = editor-frd-1
+@reviewer = reviewer-frd-1
+
+### 1. List seeded fictional users (no auth required)
+GET {{baseUrl}}/api/directory/users
+
+### 2. Inspect current user profile
+GET {{baseUrl}}/api/me
+X-User-Id: {{editor}}
+
+### 3. List eligible Country Reviewers for Freedonia (FRD)
+GET {{baseUrl}}/api/countries/FRD/reviewers
+X-User-Id: {{editor}}
+
+### 4. List eligible distribution recipients for Freedonia (FRD)
+GET {{baseUrl}}/api/countries/FRD/recipients
+X-User-Id: {{editor}}
+
+### 5. Create a submission (Country Editor)
+# @name createSubmission
+POST {{baseUrl}}/api/submissions
+X-User-Id: {{editor}}
+Content-Type: application/json
+
+{
+  "countryCode": "FRD",
+  "title": "FY2027 Freedonia Infrastructure Grant Decision",
+  "description": "Fictional country decision memo for regional review and distribution."
+}
+
+### Capture the submission ID from step 5 above
+@submissionId = {{createSubmission.response.body.id}}
+
+### 6. Upload working document v1 (Country Editor)
+POST {{baseUrl}}/api/submissions/{{submissionId}}/document
+X-User-Id: {{editor}}
+Content-Type: multipart/form-data; boundary=----Boundary123
+
+------Boundary123
+Content-Disposition: form-data; name="file"; filename="decision-memo-v1.txt"
+Content-Type: text/plain
+
+Freedonia Infrastructure Grant Decision - Draft v1 (fictional data).
+------Boundary123--
+
+### 7. Submit Step 1 (Country Decision) to assigned Country Reviewer
+POST {{baseUrl}}/api/submissions/{{submissionId}}/decision/submit
+X-User-Id: {{editor}}
+Content-Type: application/json
+
+{
+  "reviewerId": "{{reviewer}}",
+  "notes": "Initial submission for review."
+}
+
+### 8. Reviewer returns for revision
+POST {{baseUrl}}/api/submissions/{{submissionId}}/decision/return
+X-User-Id: {{reviewer}}
+Content-Type: application/json
+
+{
+  "comments": "Please add the FY2027 budget breakdown table and resubmit."
+}
+
+### 9. Editor uploads revised document v2
+POST {{baseUrl}}/api/submissions/{{submissionId}}/document
+X-User-Id: {{editor}}
+Content-Type: multipart/form-data; boundary=----Boundary456
+
+------Boundary456
+Content-Disposition: form-data; name="file"; filename="decision-memo-v2.txt"
+Content-Type: text/plain
+
+Freedonia Infrastructure Grant Decision - Revised v2 with FY2027 budget breakdown (fictional data).
+------Boundary456--
+
+### 10. Editor resubmits Step 1 (creates immutable snapshot v2; v1 remains in history)
+POST {{baseUrl}}/api/submissions/{{submissionId}}/decision/submit
+X-User-Id: {{editor}}
+Content-Type: application/json
+
+{
+  "reviewerId": "{{reviewer}}",
+  "notes": "Added budget breakdown table per reviewer feedback."
+}
+
+### 11. Assigned Reviewer approves snapshot v2
+POST {{baseUrl}}/api/submissions/{{submissionId}}/decision/approve
+X-User-Id: {{reviewer}}
+Content-Type: application/json
+
+{
+  "comments": "Budget breakdown looks complete. Approved."
+}
+
+### 12. Editor completes Step 2 (Country Distribution)
+POST {{baseUrl}}/api/submissions/{{submissionId}}/distribution/complete
+X-User-Id: {{editor}}
+Content-Type: application/json
+
+{
+  "recipientId": "rcp-frd-ministry",
+  "notes": "Recorded official country distribution."
+}
+
+### 13. Inspect full submission details, immutable snapshots, and audit trail
+GET {{baseUrl}}/api/submissions/{{submissionId}}
+X-User-Id: {{editor}}
+
+### 14. Retrieve audit trail
+GET {{baseUrl}}/api/submissions/{{submissionId}}/audit
+X-User-Id: {{editor}}
+
+### 15. Download preserved snapshot v1 vs approved snapshot v2
+GET {{baseUrl}}/api/submissions/{{submissionId}}/snapshots/1/download
+X-User-Id: {{editor}}
+
+###
+GET {{baseUrl}}/api/submissions/{{submissionId}}/approved-document
+X-User-Id: {{editor}}

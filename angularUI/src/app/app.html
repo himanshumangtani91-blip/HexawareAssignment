@@ -1,0 +1,621 @@
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">CD</div>
+      <div>
+        <h1>Country Document Submission</h1>
+        <p class="subtitle">Fixed Two-Step Approval &amp; Distribution Workflow</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      @if (auth.users().length > 0) {
+        <div class="persona-picker">
+          <label for="personaSelect">Active Persona (X-User-Id)</label>
+          <select
+            id="personaSelect"
+            [ngModel]="auth.activeUserId()"
+            (ngModelChange)="onPersonaChange($event)"
+          >
+            @for (user of auth.users(); track user.id) {
+              <option [value]="user.id">{{ formatUserOption(user) }}</option>
+            }
+          </select>
+        </div>
+      }
+
+      <button
+        type="button"
+        class="btn btn-secondary"
+        (click)="apiConnected() ? loadUserWorkspace() : initializeApp()"
+        [disabled]="loadingList() || loadingDirectory()"
+      >
+        {{ apiConnected() ? 'Refresh' : 'Retry API' }}
+      </button>
+    </div>
+  </header>
+
+  @if (auth.activeUser(); as activeUser) {
+    <div class="context-bar">
+      <span class="context-label">Signed in as <strong>{{ activeUser.displayName }}</strong></span>
+      <span class="mono">{{ activeUser.id }}</span>
+      <div class="role-pills">
+        @for (r of activeUser.roles; track r.countryCode + r.role) {
+          <span
+            class="badge"
+            [class.badge-role-editor]="r.role === 'CountryEditor'"
+            [class.badge-role-reviewer]="r.role === 'CountryReviewer'"
+          >
+            {{ r.countryCode }} · {{ r.role === 'CountryEditor' ? 'Country Editor' : 'Country Reviewer' }}
+          </span>
+        }
+      </div>
+    </div>
+  }
+
+  @if (notice(); as n) {
+    <div class="notice" [class.notice-success]="n.type === 'success'" [class.notice-error]="n.type === 'error'">
+      <span>{{ n.message }}</span>
+      <button type="button" class="notice-close" (click)="clearNotice()" aria-label="Dismiss">&times;</button>
+    </div>
+  }
+
+  <main class="workspace">
+    <!-- LEFT SIDEBAR: Submissions List -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div>
+          <h2>Submissions</h2>
+          <span class="muted-small">Scoped to your authorized countries</span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          (click)="openCreateModal()"
+          [disabled]="editorCountries().length === 0 || !apiConnected()"
+          [title]="editorCountries().length === 0 ? 'Switch to a Country Editor persona to create submissions' : 'Create a new submission'"
+        >
+          + New
+        </button>
+      </div>
+
+      <div class="filters">
+        <select
+          aria-label="Filter by country"
+          [ngModel]="filterCountry()"
+          (ngModelChange)="filterCountry.set($event); applyFilters()"
+        >
+          <option value="">All My Countries</option>
+          @for (c of countries(); track c.code) {
+            <option [value]="c.code">{{ c.name }} ({{ c.code }})</option>
+          }
+        </select>
+
+        <select
+          aria-label="Filter by status"
+          [ngModel]="filterStatus()"
+          (ngModelChange)="filterStatus.set($event); applyFilters()"
+        >
+          <option value="">All Statuses</option>
+          @for (st of statusOptions; track st) {
+            <option [value]="st">{{ formatStatusLabel(st) }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="submission-list">
+        @if (loadingList()) {
+          <div class="empty-state">Loading submissions...</div>
+        } @else if (submissions().length === 0) {
+          <div class="empty-state">
+            <p>No submissions found for your current filters and country access.</p>
+            @if (editorCountries().length > 0) {
+              <button type="button" class="btn btn-primary btn-sm" (click)="openCreateModal()">
+                Create First Submission
+              </button>
+            }
+          </div>
+        } @else {
+          @for (item of submissions(); track item.id) {
+            <button
+              type="button"
+              class="submission-card"
+              [class.selected]="selectedId() === item.id"
+              (click)="selectSubmission(item.id)"
+            >
+              <div class="card-top">
+                <span class="badge badge-country">{{ item.countryCode }}</span>
+                <span [class]="badgeClass(item.status)">{{ formatStatusLabel(item.status) }}</span>
+              </div>
+              <div class="card-title">{{ item.title }}</div>
+              <div class="card-meta">
+                <span>By {{ item.createdByDisplayName }}</span>
+                <span>{{ item.snapshotCount }} snapshot{{ item.snapshotCount === 1 ? '' : 's' }}</span>
+              </div>
+              <div class="card-meta">
+                <span>Updated {{ item.updatedAtUtc | date: 'short' }}</span>
+                @if (item.approvedSnapshotVersion) {
+                  <span class="approved-tag">Approved v{{ item.approvedSnapshotVersion }}</span>
+                }
+              </div>
+            </button>
+          }
+        }
+      </div>
+    </aside>
+
+    <!-- RIGHT PANEL: Submission Detail -->
+    <section class="detail-panel">
+      @if (loadingDetail()) {
+        <div class="panel-card empty-state">Loading submission details...</div>
+      } @else if (selectedSubmission(); as sub) {
+        <!-- Submission Header -->
+        <div class="panel-card detail-header">
+          <div class="detail-title-row">
+            <div>
+              <div class="detail-badges">
+                <span class="badge badge-country">{{ sub.countryName }} ({{ sub.countryCode }})</span>
+                <span [class]="badgeClass(sub.status)">{{ formatStatusLabel(sub.status) }}</span>
+              </div>
+              <h2>{{ sub.title }}</h2>
+              @if (sub.description) {
+                <p class="detail-desc">{{ sub.description }}</p>
+              }
+            </div>
+
+            @if (decisionStep()?.approvedSnapshotVersion) {
+              <button
+                type="button"
+                class="btn btn-secondary"
+                (click)="downloadApprovedDocument()"
+              >
+                Download Approved (v{{ decisionStep()?.approvedSnapshotVersion }})
+              </button>
+            }
+          </div>
+
+          <div class="detail-meta-strip">
+            <span>Created by <strong>{{ sub.createdByDisplayName }}</strong></span>
+            <span>Created {{ sub.createdAtUtc | date: 'medium' }}</span>
+            <span>Last updated {{ sub.updatedAtUtc | date: 'medium' }}</span>
+            <span class="mono">ID: {{ sub.id }}</span>
+          </div>
+        </div>
+
+        <!-- Fixed Two-Step Workflow Stepper -->
+        <div class="stepper-grid">
+          @if (decisionStep(); as s1) {
+            <div class="step-card" [class.step-active]="sub.status === 'Draft' || sub.status === 'InReview' || sub.status === 'ReturnedForRevision'" [class.step-done]="s1.status === 'Approved'">
+              <div class="step-header">
+                <span class="step-number">Step 1</span>
+                <span [class]="badgeClass(s1.status)">{{ formatStatusLabel(s1.status) }}</span>
+              </div>
+              <h3>Country Decision</h3>
+              <dl class="step-details">
+                <div>
+                  <dt>Assigned Reviewer</dt>
+                  <dd>{{ s1.assignedReviewerDisplayName ?? 'Not assigned yet' }}</dd>
+                </div>
+                <div>
+                  <dt>Active Snapshot</dt>
+                  <dd>{{ s1.currentSnapshotVersion ? 'Version ' + s1.currentSnapshotVersion : 'None' }}</dd>
+                </div>
+                <div>
+                  <dt>Approved Snapshot</dt>
+                  <dd>{{ s1.approvedSnapshotVersion ? 'Version ' + s1.approvedSnapshotVersion + ' (Pinned)' : 'Pending approval' }}</dd>
+                </div>
+              </dl>
+            </div>
+          }
+
+          @if (distributionStep(); as s2) {
+            <div class="step-card" [class.step-active]="sub.status === 'Approved'" [class.step-done]="s2.status === 'Completed'">
+              <div class="step-header">
+                <span class="step-number">Step 2</span>
+                <span [class]="badgeClass(s2.status)">{{ formatStatusLabel(s2.status) }}</span>
+              </div>
+              <h3>Country Distribution</h3>
+              <dl class="step-details">
+                <div>
+                  <dt>Recipient</dt>
+                  <dd>{{ s2.recipientName ?? 'Pending Step 1 approval' }}</dd>
+                </div>
+                <div>
+                  <dt>Distributed Snapshot</dt>
+                  <dd>{{ s2.approvedSnapshotVersion ? 'Version ' + s2.approvedSnapshotVersion : '—' }}</dd>
+                </div>
+                <div>
+                  <dt>Completed By</dt>
+                  <dd>
+                    @if (s2.completedByDisplayName) {
+                      {{ s2.completedByDisplayName }} ({{ s2.completedAtUtc | date: 'short' }})
+                    } @else {
+                      —
+                    }
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          }
+        </div>
+
+        <!-- Contextual Action Area -->
+        <div class="panel-card action-panel">
+          <!-- Editor: Draft / ReturnedForRevision -->
+          @if (canUploadOrSubmit()) {
+            @if (sub.status === 'ReturnedForRevision' && latestSnapshot(); as returnedSnap) {
+              <div class="callout callout-warning">
+                <strong>Returned for Revision (v{{ returnedSnap.versionNumber }} by {{ returnedSnap.reviewedByDisplayName }}):</strong>
+                <p>{{ returnedSnap.reviewComments }}</p>
+              </div>
+            }
+
+            <div class="action-two-col">
+              <!-- Upload Working Document -->
+              <div class="action-box">
+                <h4>1. Upload Working Document</h4>
+                <p class="muted-small">Allowed: .pdf, .docx, .doc, .txt, .md (max 20 MB)</p>
+
+                @if (sub.workingDocument; as wd) {
+                  <div class="file-pill">
+                    <div>
+                      <strong>{{ wd.fileName }}</strong>
+                      <div class="muted-small">
+                        {{ formatBytes(wd.sizeBytes) }} · <span class="mono">sha256:{{ wd.sha256Hash.slice(0, 12) }}</span>
+                      </div>
+                    </div>
+                  </div>
+                } @else {
+                  <div class="file-pill empty">No working document uploaded yet.</div>
+                }
+
+                <div class="upload-row">
+                  <input
+                    #fileInput
+                    type="file"
+                    accept=".pdf,.docx,.doc,.txt,.md"
+                    (change)="onFileSelected($event)"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    (click)="uploadWorkingDocument(fileInput)"
+                    [disabled]="!selectedFile || busyAction()"
+                  >
+                    {{ sub.workingDocument ? 'Replace Draft' : 'Upload Draft' }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- Submit Step 1 -->
+              <div class="action-box">
+                <h4>2. {{ sub.status === 'ReturnedForRevision' ? 'Resubmit' : 'Submit' }} Country Decision</h4>
+                <p class="muted-small">Freezes the working draft into an immutable snapshot and assigns review.</p>
+
+                <div class="field">
+                  <label for="reviewerSelect">Eligible Country Reviewer ({{ sub.countryCode }})</label>
+                  <select id="reviewerSelect" [(ngModel)]="selectedReviewerId">
+                    @for (rev of eligibleReviewers(); track rev.id) {
+                      <option [value]="rev.id">{{ rev.displayName }} ({{ rev.id }})</option>
+                    }
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="submitNotes">Submission Notes (optional)</label>
+                  <textarea
+                    id="submitNotes"
+                    rows="2"
+                    [(ngModel)]="submitNotes"
+                    placeholder="Context or revision summary for the reviewer..."
+                  ></textarea>
+                </div>
+
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  (click)="submitCountryDecision()"
+                  [disabled]="!sub.workingDocument || !selectedReviewerId || busyAction()"
+                >
+                  {{ sub.status === 'ReturnedForRevision' ? 'Resubmit Decision Step' : 'Submit Decision Step' }}
+                </button>
+              </div>
+            </div>
+          }
+
+          <!-- Assigned Reviewer: InReview -->
+          @else if (canReview()) {
+            <div class="action-box">
+              <div class="review-header">
+                <div>
+                  <h4>Review Assigned Snapshot (v{{ decisionStep()?.currentSnapshotVersion }})</h4>
+                  <p class="muted-small">
+                    As the assigned Country Reviewer for {{ sub.countryCode }}, inspect the frozen snapshot and either approve or return it for revision.
+                  </p>
+                </div>
+                @if (latestSnapshot(); as activeSnap) {
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    (click)="downloadSnapshot(activeSnap.versionNumber, activeSnap.fileName)"
+                  >
+                    Download v{{ activeSnap.versionNumber }} ({{ activeSnap.fileName }})
+                  </button>
+                }
+              </div>
+
+              <div class="field">
+                <label for="reviewComments">Review Comments (required to return, optional to approve)</label>
+                <textarea
+                  id="reviewComments"
+                  rows="3"
+                  [(ngModel)]="reviewComments"
+                  placeholder="Enter approval remarks or detailed revision feedback..."
+                ></textarea>
+              </div>
+
+              <div class="button-row">
+                <button
+                  type="button"
+                  class="btn btn-success"
+                  (click)="approveCountryDecision()"
+                  [disabled]="busyAction()"
+                >
+                  Approve Snapshot v{{ decisionStep()?.currentSnapshotVersion }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-warning"
+                  (click)="returnCountryDecision()"
+                  [disabled]="busyAction()"
+                >
+                  Return for Revision
+                </button>
+              </div>
+            </div>
+          }
+
+          <!-- Editor: Approved -> Complete Step 2 -->
+          @else if (canDistribute()) {
+            <div class="action-box">
+              <h4>Complete Step 2: Country Distribution</h4>
+              <p class="muted-small">
+                Country Decision was approved on snapshot <strong>v{{ decisionStep()?.approvedSnapshotVersion }}</strong>.
+                Select a {{ sub.countryName }} recipient to record distribution as complete.
+              </p>
+
+              <div class="distribution-grid">
+                <div class="field">
+                  <label for="recipientSelect">Country Recipient ({{ sub.countryCode }})</label>
+                  <select id="recipientSelect" [(ngModel)]="selectedRecipientId">
+                    @for (rcp of eligibleRecipients(); track rcp.id) {
+                      <option [value]="rcp.id">{{ rcp.name }} — {{ rcp.department }}</option>
+                    }
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="distNotes">Distribution Notes (optional)</label>
+                  <input
+                    id="distNotes"
+                    type="text"
+                    [(ngModel)]="distributionNotes"
+                    placeholder="Reference number or distribution remarks..."
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                class="btn btn-success"
+                (click)="completeDistribution()"
+                [disabled]="!selectedRecipientId || busyAction()"
+              >
+                Record Country Distribution Complete
+              </button>
+            </div>
+          }
+
+          <!-- Completed state -->
+          @else if (sub.status === 'Completed') {
+            <div class="callout callout-success">
+              <strong>Workflow Complete.</strong>
+              Approved snapshot <strong>v{{ distributionStep()?.approvedSnapshotVersion }}</strong> was recorded as distributed to
+              <strong>{{ distributionStep()?.recipientName }}</strong> by {{ distributionStep()?.completedByDisplayName }}.
+            </div>
+          }
+
+          <!-- Waiting on another persona -->
+          @else {
+            <div class="callout callout-info">
+              @if (sub.status === 'InReview' && decisionStep()?.assignedReviewerId; as reviewerId) {
+                <div>
+                  <strong>Awaiting Review:</strong> Assigned exclusively to
+                  <strong>{{ decisionStep()?.assignedReviewerDisplayName }}</strong> (<span class="mono">{{ reviewerId }}</span>).
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" (click)="switchToUser(reviewerId)">
+                  Switch Persona to {{ decisionStep()?.assignedReviewerDisplayName }}
+                </button>
+              } @else {
+                <div>
+                  <strong>Editor Action Required:</strong> Current persona does not hold the <code>CountryEditor</code> role for {{ sub.countryCode }}.
+                </div>
+                @if (findEditorUserIdForCountry(sub.countryCode); as editorId) {
+                  <button type="button" class="btn btn-secondary btn-sm" (click)="switchToUser(editorId)">
+                    Switch Persona to {{ editorId }}
+                  </button>
+                }
+              }
+            </div>
+          }
+        </div>
+
+        <!-- Tabs: Snapshots & Audit Trail -->
+        <div class="panel-card">
+          <div class="tabs">
+            <button
+              type="button"
+              class="tab"
+              [class.active]="activeTab() === 'snapshots'"
+              (click)="activeTab.set('snapshots')"
+            >
+              Immutable Snapshots ({{ sub.snapshots.length }})
+            </button>
+            <button
+              type="button"
+              class="tab"
+              [class.active]="activeTab() === 'audit'"
+              (click)="activeTab.set('audit')"
+            >
+              Audit Trail ({{ auditTrail().length }})
+            </button>
+          </div>
+
+          @if (activeTab() === 'snapshots') {
+            @if (sub.snapshots.length === 0) {
+              <div class="empty-state">No decision snapshots yet. Submit Step 1 to freeze version 1.</div>
+            } @else {
+              <div class="snapshot-list">
+                @for (snap of sub.snapshots; track snap.id) {
+                  <div class="snapshot-row" [class.snapshot-approved]="decisionStep()?.approvedSnapshotId === snap.id">
+                    <div class="snapshot-main">
+                      <div class="snapshot-title-line">
+                        <span class="version-chip">v{{ snap.versionNumber }}</span>
+                        <strong>{{ snap.fileName }}</strong>
+                        <span [class]="badgeClass(snap.outcome)">{{ snap.outcome }}</span>
+                        @if (decisionStep()?.approvedSnapshotId === snap.id) {
+                          <span class="badge badge-completed">Pinned Approved Snapshot</span>
+                        }
+                      </div>
+                      <div class="muted-small">
+                        {{ formatBytes(snap.sizeBytes) }} · <span class="mono">sha256:{{ snap.sha256Hash.slice(0, 16) }}</span> ·
+                        Submitted by {{ snap.submittedByDisplayName }} on {{ snap.submittedAtUtc | date: 'short' }} ->
+                        Assigned to {{ snap.assignedReviewerDisplayName }}
+                      </div>
+                      @if (snap.submissionNotes) {
+                        <div class="note-line"><strong>Editor note:</strong> {{ snap.submissionNotes }}</div>
+                      }
+                      @if (snap.reviewComments) {
+                        <div class="note-line">
+                          <strong>Reviewer ({{ snap.reviewedByDisplayName }}):</strong> {{ snap.reviewComments }}
+                        </div>
+                      }
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      (click)="downloadSnapshot(snap.versionNumber, snap.fileName)"
+                    >
+                      Download
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          } @else {
+            <ol class="audit-timeline">
+              @for (entry of auditTrail(); track entry.id) {
+                <li class="audit-item">
+                  <div class="audit-dot"></div>
+                  <div class="audit-body">
+                    <div class="audit-top">
+                      <strong>{{ formatStatusLabel(entry.eventType) }}</strong>
+                      <span
+                        class="badge"
+                        [class.badge-role-editor]="entry.actorRole === 'CountryEditor'"
+                        [class.badge-role-reviewer]="entry.actorRole === 'CountryReviewer'"
+                      >
+                        {{ entry.actorDisplayName }} ({{ entry.actorRole === 'CountryEditor' ? 'Editor' : 'Reviewer' }})
+                      </span>
+                      @if (entry.snapshotVersion) {
+                        <span class="version-chip">v{{ entry.snapshotVersion }}</span>
+                      }
+                      <span class="audit-time">{{ entry.occurredAtUtc | date: 'medium' }}</span>
+                    </div>
+                    @if (entry.details) {
+                      <p class="audit-details">{{ entry.details }}</p>
+                    }
+                    <div class="muted-small">
+                      @if (entry.stepType) {
+                        <span>Step: {{ formatStatusLabel(entry.stepType) }}</span>
+                      }
+                      @if (entry.targetUserId) {
+                        <span> · Reviewer: <span class="mono">{{ entry.targetUserId }}</span></span>
+                      }
+                      @if (entry.recipientId) {
+                        <span> · Recipient: <span class="mono">{{ entry.recipientId }}</span></span>
+                      }
+                    </div>
+                  </div>
+                </li>
+              }
+            </ol>
+          }
+        </div>
+      } @else {
+        <div class="panel-card empty-state large-empty">
+          <h3>Select or Create a Submission</h3>
+          <p>Choose a submission from the left sidebar to inspect its two-step workflow, immutable snapshots, and audit history.</p>
+        </div>
+      }
+    </section>
+  </main>
+</div>
+
+<!-- Create Submission Modal -->
+@if (showCreateModal()) {
+  <div class="modal-backdrop" (click)="closeCreateModal()">
+    <div class="modal" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3>New Country Document Submission</h3>
+        <button type="button" class="notice-close" (click)="closeCreateModal()" aria-label="Close">&times;</button>
+      </div>
+
+      <form class="modal-body" (ngSubmit)="submitCreateForm()">
+        <div class="field">
+          <label for="createCountry">Country (Editor Access)</label>
+          <select id="createCountry" name="countryCode" [(ngModel)]="createCountryCode" required>
+            @for (c of editorCountries(); track c.code) {
+              <option [value]="c.code">{{ c.name }} ({{ c.code }})</option>
+            }
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="createTitle">Submission Title</label>
+          <input
+            id="createTitle"
+            name="title"
+            type="text"
+            [(ngModel)]="createTitle"
+            required
+            minlength="3"
+            placeholder="e.g., FY2027 Infrastructure Grant Decision"
+          />
+        </div>
+
+        <div class="field">
+          <label for="createDesc">Description (optional)</label>
+          <textarea
+            id="createDesc"
+            name="description"
+            rows="3"
+            [(ngModel)]="createDescription"
+            placeholder="Summary of the decision document..."
+          ></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" (click)="closeCreateModal()">Cancel</button>
+          <button
+            type="submit"
+            class="btn btn-primary"
+            [disabled]="!createCountryCode || createTitle.trim().length < 3 || busyAction()"
+          >
+            Create Submission
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+}
