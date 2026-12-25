@@ -178,19 +178,53 @@ public static class DatabaseInitializer
         if (!string.IsNullOrWhiteSpace(mdfPath) && File.Exists(mdfPath))
         {
             var escapedMdf = mdfPath.Replace("'", "''", StringComparison.Ordinal);
+            var escapedLogical = dbName.Replace("'", "''", StringComparison.Ordinal);
+
             await using var findCmd = masterConn.CreateCommand();
             findCmd.CommandText = $"SELECT TOP (1) d.name FROM sys.databases d JOIN sys.master_files mf ON mf.database_id = d.database_id WHERE mf.type = 0 AND LOWER(mf.physical_name) = LOWER(N'{escapedMdf}')";
             var registeredName = await findCmd.ExecuteScalarAsync(cancellationToken) as string;
 
-            if (!string.IsNullOrWhiteSpace(registeredName)
-                && !string.Equals(registeredName, dbName, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(registeredName))
             {
-                var escapedRegisteredName = registeredName.Replace("]", "]]", StringComparison.Ordinal);
-                await using var renameCmd = masterConn.CreateCommand();
-                renameCmd.CommandText = $"ALTER DATABASE [{escapedRegisteredName}] MODIFY NAME = [{escapedDbName}]";
-                await renameCmd.ExecuteNonQueryAsync(cancellationToken);
+                if (!string.Equals(registeredName, dbName, StringComparison.OrdinalIgnoreCase))
+                {
+                    await DetachOrDropExistingAsync(masterConn, escapedDbName, escapedLogical, cancellationToken);
+
+                    var escapedRegisteredName = registeredName.Replace("]", "]]", StringComparison.Ordinal);
+                    await using var renameCmd = masterConn.CreateCommand();
+                    renameCmd.CommandText = $"ALTER DATABASE [{escapedRegisteredName}] MODIFY NAME = [{escapedDbName}]";
+                    await renameCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                return;
             }
 
+            // The .mdf exists at the target path (e.g. after moving or cloning the repo) but is not attached in LocalDB.
+            // Detach any stale registration for the same database name, then attach this .mdf file.
+            await DetachOrDropExistingAsync(masterConn, escapedDbName, escapedLogical, cancellationToken);
+
+            var ldfPath = Path.ChangeExtension(mdfPath, ".ldf");
+            await using var attachCmd = masterConn.CreateCommand();
+            if (File.Exists(ldfPath))
+            {
+                var escapedLdf = ldfPath.Replace("'", "''", StringComparison.Ordinal);
+                attachCmd.CommandText = $"""
+                    CREATE DATABASE [{escapedDbName}]
+                        ON (FILENAME = N'{escapedMdf}'),
+                           (FILENAME = N'{escapedLdf}')
+                        FOR ATTACH;
+                    """;
+            }
+            else
+            {
+                attachCmd.CommandText = $"""
+                    CREATE DATABASE [{escapedDbName}]
+                        ON (FILENAME = N'{escapedMdf}')
+                        FOR ATTACH_REBUILD_LOG;
+                    """;
+            }
+
+            await attachCmd.ExecuteNonQueryAsync(cancellationToken);
             return;
         }
 
@@ -207,13 +241,10 @@ public static class DatabaseInitializer
             var escapedLdf = ldfPath.Replace("'", "''", StringComparison.Ordinal);
             var escapedLogical = dbName.Replace("'", "''", StringComparison.Ordinal);
 
+            await DetachOrDropExistingAsync(masterConn, escapedDbName, escapedLogical, cancellationToken);
+
             await using var createCmd = masterConn.CreateCommand();
             createCmd.CommandText = $"""
-                IF DB_ID(N'{escapedLogical}') IS NOT NULL
-                BEGIN
-                    ALTER DATABASE [{escapedDbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                    DROP DATABASE [{escapedDbName}];
-                END;
                 CREATE DATABASE [{escapedDbName}]
                     ON (NAME = N'{escapedLogical}', FILENAME = N'{escapedMdf}')
                     LOG ON (NAME = N'{escapedLogical}_log', FILENAME = N'{escapedLdf}');
@@ -232,5 +263,29 @@ public static class DatabaseInitializer
                 """;
             await createCmd.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    private static async Task DetachOrDropExistingAsync(
+        SqlConnection masterConn,
+        string escapedDbName,
+        string escapedLogical,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = masterConn.CreateCommand();
+        cmd.CommandText = $"""
+            IF DB_ID(N'{escapedLogical}') IS NOT NULL
+            BEGIN
+                BEGIN TRY
+                    IF DATABASEPROPERTYEX(N'{escapedLogical}', 'Status') = 'ONLINE'
+                        ALTER DATABASE [{escapedDbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    EXEC sp_detach_db @dbname = N'{escapedLogical}', @skipchecks = 'true';
+                END TRY
+                BEGIN CATCH
+                    IF DB_ID(N'{escapedLogical}') IS NOT NULL
+                        DROP DATABASE [{escapedDbName}];
+                END CATCH
+            END;
+            """;
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 }
